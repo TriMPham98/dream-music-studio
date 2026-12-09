@@ -154,7 +154,7 @@ function woodField(w, h, kind, { seed = 1, aspect = 1, bookmatch = false, flame 
   const pore = new Float32Array(n);
   const spalt = new Float32Array(n);
   const rings = S.rings * density;
-  const flameAmt = (S.flame ?? 0) * (kind === "koa" ? 0.7 : flame);
+  const flameAmt = (S.flame ?? 0) * (kind === "koa" ? flame || 0.7 : flame);
   for (let y = 0; y < h; y++) {
     const vv = (y / h) * aspect;
     for (let x = 0; x < w; x++) {

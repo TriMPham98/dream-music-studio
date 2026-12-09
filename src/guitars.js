@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { orangePeel, pearlMap, scuffRoughness, tortoiseMap, windingNormal } from "./guitar-textures.js";
 import { applyMaps, toTexture } from "./guitar-maps.js";
+import { TRACED } from "./traced.js";
 
 /*
  * Procedural guitars. Every instrument is built face-up in its own frame:
@@ -248,6 +249,82 @@ function planarUVs(geo) {
   return geo;
 }
 
+/** UVs that map the rectangle [x0, x1] × [y0, y1] onto 0..1. */
+function boundsUVs(geo, [x0, x1, y0, y1]) {
+  const pos = geo.attributes.position;
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    uv[i * 2] = (pos.getX(i) - x0) / (x1 - x0);
+    uv[i * 2 + 1] = (pos.getY(i) - y0) / (y1 - y0);
+  }
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+function boundsOf(points, pad = 0.004) {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return [Math.min(...xs) - pad, Math.max(...xs) + pad, Math.min(...ys) - pad, Math.max(...ys) + pad];
+}
+
+/**
+ * Paint traced artwork (flat colour layers of even-odd polygons, in 10 µm
+ * units) into a texture covering `bounds`. Transparent unless `bg` is given.
+ */
+function decalTexture(layers, bounds, { ppm = 6000, bg = null } = {}) {
+  const [x0, x1, y0, y1] = bounds;
+  const c = document.createElement("canvas");
+  c.width = Math.min(4096, Math.ceil((x1 - x0) * ppm));
+  c.height = Math.min(4096, Math.ceil((y1 - y0) * ppm));
+  const g = c.getContext("2d");
+  if (bg) {
+    g.fillStyle = bg;
+    g.fillRect(0, 0, c.width, c.height);
+  }
+  const sx = c.width / (x1 - x0);
+  const sy = c.height / (y1 - y0);
+  for (const [color, polys] of layers) {
+    g.beginPath();
+    for (const p of polys) {
+      for (let i = 0; i < p.length; i += 2) {
+        const X = (p[i] * 1e-5 - x0) * sx;
+        const Y = (y1 - p[i + 1] * 1e-5) * sy;
+        if (i === 0) g.moveTo(X, Y);
+        else g.lineTo(X, Y);
+      }
+      g.closePath();
+    }
+    g.fillStyle = color;
+    g.fill("evenodd");
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+/** Move a closed outline inward by `d` (to make room for a bevel that grows it back). */
+function inset(points, d) {
+  const n = points.length;
+  let area = 0;
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = points[i];
+    const [bx, by] = points[(i + 1) % n];
+    area += ax * by - bx * ay;
+  }
+  const s = area > 0 ? 1 : -1; // counter-clockwise: inward is to the left
+  return points.map((p, i) => {
+    const [px, py] = points[(i + n - 1) % n];
+    const [nx, ny] = points[(i + 1) % n];
+    let tx = nx - px;
+    let ty = ny - py;
+    const l = Math.hypot(tx, ty) || 1;
+    tx /= l;
+    ty /= l;
+    return [p[0] - s * ty * d, p[1] + s * tx * d];
+  });
+}
+
 /** Drop vertices onto a cylinder of radius R running along Y (fretboard radius). */
 function bend(geo, R, onlyAbove = -Infinity) {
   const p = geo.attributes.position;
@@ -464,65 +541,27 @@ function screw(group, mat, x, y, z, r = 0.0021, angle = 0) {
 // ---------------------------------------------------------------------------
 // Headstocks: outline relative to the nut (y = 0), tuner posts, and button side.
 
+// The electric heads are traced from front-on product photos: outline, tuner
+// posts and printed or inlaid artwork (src/traced.js). The outline is inset by
+// the extrusion bevel, which grows it back to the traced edge.
+const TH = TRACED.heads;
+const traced = (k, more) => ({ outline: inset(TH[k].outline, 0.0013), posts: () => TH[k].posts, decal: TH[k].decal, ...more });
+const TA = TRACED.acoustic;
+const acHead = (k, more) => ({ outline: inset(mirrorHalf(TA[k].head.half), 0.0013), posts: () => TA[k].head.posts, decal: TA[k].head.decal, ...more });
+
 const HEADSTOCKS = {
-  fender: {
-    // small '60s-style Strat head
-    outline: [[0.0205, 0], [0.022, 0.012], [0.026, 0.03], [0.032, 0.055], [0.037, 0.08], [0.041, 0.105], [0.045, 0.122], [0.0465, 0.135], [0.0495, 0.15], [0.053, 0.164], [0.053, 0.176], [0.047, 0.186], [0.034, 0.191], [0.019, 0.191], [0.008, 0.186], [0.003, 0.176], [-0.006, 0.14], [-0.016, 0.1], [-0.026, 0.06], [-0.032, 0.038], [-0.034, 0.022], [-0.03, 0.009], [-0.0205, 0]],
-    posts: (n) => Array.from({ length: n }, (_, i) => [-0.02 + i * 0.007, 0.043 + i * 0.0236]),
-    buttons: "bass",
-    tuner: "kluson",
-    trees: [[4, 5, 0.0128, 0.077]],
-  },
-  tele: {
-    outline: [[0.0207, 0], [0.022, 0.02], [0.026, 0.05], [0.0295, 0.078], [0.0305, 0.098], [0.0292, 0.113], [0.031, 0.128], [0.037, 0.14], [0.042, 0.153], [0.0442, 0.165], [0.0415, 0.174], [0.034, 0.179], [0.015, 0.18], [0.004, 0.178], [0.0005, 0.172], [-0.008, 0.14], [-0.017, 0.1], [-0.026, 0.062], [-0.032, 0.04], [-0.033, 0.026], [-0.029, 0.012], [-0.0207, 0]],
-    posts: (n) => Array.from({ length: n }, (_, i) => [-0.019 + i * 0.0068, 0.0417 + i * 0.0239]),
-    buttons: "bass",
-    tuner: "kluson",
-    trees: [[4, 5, 0.0132, 0.06]],
-  },
-  gibson: {
-    // "open book" head; posts sit in two nearly parallel rows
-    outline: mirrorHalf([[0.0215, 0], [0.027, 0.03], [0.034, 0.053], [0.038, 0.084], [0.0415, 0.124], [0.043, 0.16], [0.0435, 0.182], [0.04, 0.187], [0.028, 0.191], [0.017, 0.198], [0.006, 0.192], [0, 0.186]]),
-    posts: () => [[-0.0225, 0.072], [-0.0235, 0.115], [-0.024, 0.153], [0.0225, 0.072], [0.0235, 0.115], [0.024, 0.153]],
-    buttons: "both",
-    tuner: "rotomatic",
-    truss: true,
-  },
-  prs: {
-    // flared wings by the nut, tapering to a slanted, scooped top
-    outline: [[0.0216, 0], [0.023, 0.007], [0.028, 0.017], [0.037, 0.028], [0.044, 0.038], [0.0466, 0.046], [0.043, 0.06], [0.039, 0.078], [0.035, 0.1], [0.032, 0.122], [0.0295, 0.145], [0.02, 0.1465], [0.005, 0.148], [-0.01, 0.15], [-0.018, 0.153], [-0.023, 0.158], [-0.024, 0.131], [-0.027, 0.11], [-0.031, 0.093], [-0.036, 0.072], [-0.041, 0.054], [-0.0435, 0.042], [-0.04, 0.032], [-0.031, 0.021], [-0.025, 0.012], [-0.0216, 0]],
-    posts: () => [[-0.0212, 0.0524], [-0.0155, 0.086], [-0.0094, 0.122], [0.0233, 0.0524], [0.0176, 0.086], [0.0112, 0.122]],
-    buttons: "both",
-    tuner: "rotomatic",
-    truss: true,
-  },
-  acoustic: {
-    outline: mirrorHalf([[0.023, 0], [0.033, 0.04], [0.04, 0.12], [0.042, 0.17], [0.03, 0.19], [0, 0.183]]),
-    posts: () => [[-0.027, 0.045], [-0.029, 0.09], [-0.031, 0.135], [0.027, 0.045], [0.029, 0.09], [0.031, 0.135]],
-    buttons: "both",
-    tuner: "rotomatic",
-    truss: true,
-  },
-  classical: {
-    outline: mirrorHalf([[0.026, 0], [0.028, 0.06], [0.029, 0.175], [0.018, 0.192], [0.008, 0.185], [0, 0.19]]),
-    posts: () => [],
-    slots: true,
-    buttons: "both",
-  },
-  bass: {
-    // Ibanez 3+2 head, slanted top
-    outline: [[0.022, 0], [0.024, 0.008], [0.029, 0.022], [0.035, 0.035], [0.039, 0.047], [0.037, 0.058], [0.033, 0.071], [0.029, 0.096], [0.027, 0.125], [0.026, 0.146], [0.025, 0.163], [0.022, 0.1665], [-0.018, 0.1735], [-0.0215, 0.17], [-0.023, 0.15], [-0.0265, 0.12], [-0.025, 0.08], [-0.0235, 0.05], [-0.0225, 0.03], [-0.022, 0]],
-    posts: () => [[-0.0137, 0.056], [-0.0125, 0.101], [-0.011, 0.138], [0.0063, 0.116], [0.0163, 0.073]],
-    buttons: "both",
-    tuner: "bass",
-    big: true,
-  },
-  uke: {
-    outline: mirrorHalf([[0.018, 0], [0.024, 0.03], [0.028, 0.08], [0.025, 0.1], [0.01, 0.095], [0, 0.102]]),
-    posts: () => [[-0.017, 0.035], [-0.019, 0.072], [0.017, 0.035], [0.019, 0.072]],
-    buttons: "both",
-    tuner: "uke",
-  },
+  hk: traced("hk", { buttons: "bass", tuner: "kluson", trees: [[4, 5, 0.0062, 0.066]], fenderTruss: true }),
+  fender: traced("strat", { buttons: "bass", tuner: "kluson", trees: [[4, 5, 0.0062, 0.066]], fenderTruss: true }),
+  tele: traced("tele", { buttons: "bass", tuner: "kluson", trees: [[4, 5, 0.0092, 0.05]], fenderTruss: true }),
+  // open-book head; bell truss cover traced from the same photo
+  gibson: traced("es", { buttons: "both", tuner: "rotomatic", bell: [[0, 0.0], [0.0118, 0.0], [0.0122, 0.006], [0.0108, 0.017], [0.0095, 0.03], [0.0072, 0.047], [0.0048, 0.0535], [0, 0.0565]] }),
+  prs: traced("prs", { buttons: "both", tuner: "prs" }),
+  bass: traced("bass", { buttons: "both", tuner: "bass", big: true }),
+  // acoustic heads: treble halves traced from the photos, logos as decals
+  taylor: acHead("taylor", { buttons: "both", tuner: "rotomatic", truss: true }),
+  fsc: acHead("fsc", { buttons: "both", tuner: "rotomatic" }),
+  classical: acHead("cg", { slots: { x: 0.0165, w: 0.011, y: 0.071, len: 0.108, rollers: [0.045, 0.078, 0.111], edge: 0.0385 }, buttons: "both" }),
+  uke: acHead("uke", { buttons: "both", tuner: "uke" }),
 };
 
 const HEAD_T = 0.0145; // headstock thickness
@@ -534,7 +573,7 @@ function addTuner(hs, x, y, side, style, hw, buttonMat, edgeX = null) {
   const postR = big ? 0.0042 : style === "uke" ? 0.0028 : 0.003;
   const postH = big ? 0.016 : 0.0125;
   // bushing / hex nut, post and slot
-  const bush = style === "kluson" ? new THREE.CylinderGeometry(0.0038, 0.0042, 0.0014, 20) : new THREE.CylinderGeometry(0.0055, 0.0055, 0.0022, 6);
+  const bush = style === "kluson" || style === "prs" ? new THREE.CylinderGeometry(0.0038, 0.0042, 0.0014, 20) : new THREE.CylinderGeometry(0.0055, 0.0055, 0.0022, 6);
   add(hs, bush.rotateX(Math.PI / 2), hw, x, y, 0.0008);
   add(hs, new THREE.CylinderGeometry(postR, postR, postH, 18).rotateX(Math.PI / 2), hw, x, y, postH / 2);
   add(hs, new THREE.SphereGeometry(postR, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2).scale(1, 1, 0.35), hw, x, y, postH);
@@ -550,11 +589,31 @@ function addTuner(hs, x, y, side, style, hw, buttonMat, edgeX = null) {
   const shaftStart = new THREE.Vector3(x + side * (hw2 / 2), y, back - 0.0045);
   const shaftEnd = new THREE.Vector3(bx - side * 0.004, y, back - 0.0045);
   hs.add(cylinderBetween(shaftStart, shaftEnd, big ? 0.0022 : 0.0014, hw, { segments: 10 }));
-  const btn = new THREE.SphereGeometry(1, 28, 16);
-  if (style === "kluson") btn.scale(0.0072, 0.0064, 0.0026);
-  else if (big) btn.scale(0.012, 0.0115, 0.0032);
-  else btn.scale(0.0085, 0.0088, 0.003);
-  add(hs, btn, buttonMat ?? hw, bx, y, back - 0.0045);
+  // buttons, sized from the product photos
+  if (big) {
+    // Ibanez wing key: a narrow stem flaring to a broad, dished paddle
+    const w = new THREE.Shape();
+    w.moveTo(0, -0.003);
+    w.lineTo(0.009, -0.0028);
+    w.quadraticCurveTo(0.017, -0.004, 0.0215, -0.0105);
+    w.quadraticCurveTo(0.0245, -0.0105, 0.0255, -0.008);
+    w.quadraticCurveTo(0.0225, 0, 0.0255, 0.008);
+    w.quadraticCurveTo(0.0245, 0.0105, 0.0215, 0.0105);
+    w.quadraticCurveTo(0.017, 0.004, 0.009, 0.0028);
+    w.lineTo(0, 0.003);
+    const geo = new THREE.ExtrudeGeometry(w, { depth: 0.0024, bevelEnabled: true, bevelSize: 0.0008, bevelThickness: 0.0008, bevelSegments: 3, curveSegments: 16 });
+    geo.translate(0, 0, -0.0012);
+    if (side < 0) geo.scale(-1, 1, 1);
+    add(hs, geo, buttonMat ?? hw, bx - side * 0.012, y, back - 0.0045);
+  } else if (style === "prs") {
+    add(hs, new RoundedBoxGeometry(0.0118, 0.0128, 0.0058, 3, 0.0022), buttonMat ?? hw, bx, y, back - 0.0045);
+  } else {
+    const btn = new THREE.SphereGeometry(1, 28, 16);
+    if (style === "kluson") btn.scale(0.0068, 0.0058, 0.0028);
+    else if (style === "rotomatic") btn.scale(0.0078, 0.0084, 0.0032);
+    else btn.scale(0.0085, 0.0088, 0.003);
+    add(hs, btn, buttonMat ?? hw, bx, y, back - 0.0045);
+  }
   return new THREE.Vector3(x, y, postH * 0.42);
 }
 
@@ -756,7 +815,53 @@ function bassBridge(g, ctx) {
   });
 }
 
+function tracedBridge(g, ctx, spec) {
+  const { bridgeY, top, xb, saddleTop, T } = ctx;
+  const classical = spec.body === "classical" || spec.body === "uke";
+  const [sy, slope, shw] = T.saddle;
+  const dy = bridgeY - sy; // traced saddle onto the model's scale length
+  const pts = T.bridge.map(([x, y]) => [x, y + dy]);
+  const maxX = Math.max(...pts.map((p) => p[0]));
+  const minY = Math.min(...pts.map((p) => p[1]));
+  const bt = classical ? 0.0075 : 0.0085;
+  const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: bt - 0.0016, bevelEnabled: true, bevelSize: 0.0008, bevelThickness: 0.0008, bevelSegments: 3 });
+  geo.translate(0, 0, 0.0008);
+  if (!classical || spec.body === "uke") {
+    // wings thin out toward the ends
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) p.setZ(i, p.getZ(i) * (1 - (classical ? 0.25 : 0.55) * smoothstep(0.45, 1, Math.abs(p.getX(i)) / maxX)));
+    geo.computeVertexNormals();
+  }
+  metricUVs(geo, [0.06, 0.6]);
+  add(g, geo, spec.bridgeMaterial ?? WOOD.ebony, 0, 0, top);
+  const bridgeTop = top + bt;
+  // compensated saddle along the traced line
+  const sh = Math.max(...saddleTop) - bridgeTop + 0.004;
+  const saddle = add(g, new RoundedBoxGeometry(shw * 2, 0.0031, sh, 2, 0.0012), M.bone, 0, bridgeY, bridgeTop + sh / 2 - 0.004);
+  saddle.rotation.z = classical ? 0 : 0.05;
+  if (classical) {
+    // tie block across the back of the bridge, strings looped through its holes
+    const ty = minY + 0.0055;
+    const tw = Math.min(maxX * 2 - 0.012, xb[xb.length - 1] - xb[0] + 0.026);
+    add(g, new RoundedBoxGeometry(tw, 0.0105, 0.0035, 2, 0.001), spec.bridgeMaterial ?? WOOD.ebony, 0, ty, bridgeTop + 0.0008);
+    add(g, new THREE.BoxGeometry(tw, 0.0022, 0.0004), spec.tieInlay ?? M.pearl, 0, ty + 0.0002, bridgeTop + 0.0027);
+    return xb.map((x) => {
+      add(g, new THREE.CircleGeometry(0.0009, 10), M.hole, x, ty - 0.0054, top + bt * 0.6).rotation.x = Math.PI / 2;
+      return [new THREE.Vector3(x, ty + 0.0045, bridgeTop + 0.0028), new THREE.Vector3(x, ty - 0.0052, bridgeTop - 0.002)];
+    });
+  }
+  const pinMat = spec.pinMaterial ?? M.black;
+  return (T.pins ?? []).map(([x, y]) => {
+    const py = y + dy + 0.03 * x;
+    add(g, lathe([[0, 0], [0.0029, 0], [0.003, 0.0014], [0.0022, 0.0026], [0, 0.0029]], { segments: 24 }).rotateX(Math.PI / 2), pinMat, x, py, bridgeTop - 0.0004);
+    add(g, new THREE.CircleGeometry(0.0009, 14), M.pearl, x, py, bridgeTop + 0.0026);
+    return [new THREE.Vector3(x, py + 0.002, bridgeTop + 0.0018)];
+  });
+}
+
 function acousticBridge(g, ctx, spec) {
+  if (ctx.T) return tracedBridge(g, ctx, spec);
   const { bridgeY, top, xb, saddleTop } = ctx;
   const classical = spec.body === "classical" || spec.body === "uke";
   const bw = spec.body === "uke" ? 0.065 : spec.body === "classical" ? 0.18 : 0.152;
@@ -805,14 +910,22 @@ function guardGeo(points, depth = 0.0024, bevel = 0.0008, bevelSize = bevel) {
   return planarUVs(geo);
 }
 
-function guard(points, mat, { ply = M.black, screws = 0, hw = M.chrome } = {}) {
+function guard(points, mat, { ply = M.black, screws = 0, hw = M.chrome, decal = null } = {}) {
+  if (decal) {
+    // printed guard: the artwork is the top layer's colour map
+    const bounds = boundsOf(points, 0.002);
+    mat = new THREE.MeshPhysicalMaterial({ map: decalTexture(decal, bounds, { ppm: 5000, bg: "#" + mat.color.getHexString() }), roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.12 });
+    mat.userData.bounds = bounds;
+  }
   return { points, mat, ply, screws, hw };
 }
 
 function addGuard(g, gd, surfaceAt) {
   const z = surfaceAt(0, 0.2) + 0.0001;
   // the guard's main layer is chamfered, so the mid ply shows as a line round the edge
-  add(g, guardGeo(gd.points, 0.0024, 0.0009), gd.mat, 0, 0, z);
+  const top = guardGeo(gd.points, 0.0024, 0.0009);
+  if (gd.mat.userData.bounds) boundsUVs(top, gd.mat.userData.bounds);
+  add(g, top, gd.mat, 0, 0, z);
   // a slightly wider mid ply peeks out round the rounded edge of the top layer
   if (gd.ply) add(g, guardGeo(gd.points, 0.0008, 0.0001, 0.0013), gd.ply, 0, 0, z + 0.0008);
   if (gd.screws) {
@@ -828,7 +941,6 @@ function addGuard(g, gd, surfaceAt) {
 
 const STRAT_GUARD = [[0.1164, 0.3749], [0.112, 0.3734], [0.1055, 0.3466], [0.0971, 0.3327], [0.0832, 0.3213], [0.0668, 0.3158], [0.0504, 0.3163], [0.032, 0.3233], [0.0286, 0.3228], [0.0241, 0.3188], [0.0127, 0.3163], [-0.0196, 0.3173], [-0.0226, 0.3183], [-0.0265, 0.3233], [-0.0275, 0.3481], [-0.0424, 0.3535], [-0.0474, 0.3535], [-0.0519, 0.3501], [-0.0529, 0.3441], [-0.0459, 0.3069], [-0.0469, 0.2771], [-0.0548, 0.2478], [-0.0692, 0.2105], [-0.0732, 0.1922], [-0.0731, 0.1758], [-0.0712, 0.1644], [-0.0677, 0.1554], [-0.0592, 0.1445], [-0.0523, 0.1415], [-0.0498, 0.1505], [-0.0458, 0.1529], [0.0455, 0.1529], [0.0495, 0.1505], [0.052, 0.1405], [0.0694, 0.138], [0.0813, 0.1341], [0.0962, 0.1246], [0.1265, 0.1003], [0.1345, 0.0988], [0.1404, 0.1008], [0.1434, 0.1038], [0.1454, 0.1152], [0.1389, 0.1425], [0.1081, 0.214], [0.1001, 0.2438], [0.1026, 0.2691], [0.119, 0.3118], [0.1249, 0.3382], [0.1239, 0.3585], [0.1209, 0.3679]];
 const TELE_GUARD = [[0.1254, 0.3916], [0.1209, 0.3945], [0.1101, 0.3935], [0.0973, 0.3896], [0.0938, 0.3832], [0.0883, 0.3644], [0.0838, 0.3555], [0.0778, 0.3405], [0.0691, 0.3319], [0.0552, 0.3275], [0.0454, 0.3275], [0.037, 0.3304], [0.034, 0.3339], [0.0336, 0.3393], [0.0291, 0.3418], [0.0276, 0.3408], [0.0256, 0.3265], [0.0222, 0.323], [-0.0222, 0.323], [-0.0247, 0.325], [-0.0251, 0.3304], [-0.0286, 0.3353], [-0.0251, 0.3418], [-0.0251, 0.3649], [-0.03, 0.3728], [-0.0359, 0.3718], [-0.0453, 0.3654], [-0.0572, 0.3496], [-0.0641, 0.3368], [-0.0705, 0.3205], [-0.0785, 0.2919], [-0.0825, 0.2663], [-0.0835, 0.2421], [-0.082, 0.2254], [-0.0776, 0.2111], [-0.0732, 0.2086], [-0.0539, 0.2086], [-0.0515, 0.2101], [-0.0485, 0.217], [-0.0391, 0.2199], [0.0378, 0.2204], [0.0482, 0.217], [0.0526, 0.2096], [0.0605, 0.2091], [0.0629, 0.2106], [0.0644, 0.2204], [0.0684, 0.2229], [0.1108, 0.2239], [0.1113, 0.2308], [0.1088, 0.2347], [0.1098, 0.2407], [0.1059, 0.2456], [0.1044, 0.254], [0.1054, 0.2722], [0.1099, 0.288], [0.1173, 0.2959], [0.1198, 0.3043], [0.1252, 0.3136], [0.1307, 0.3294], [0.1347, 0.3487], [0.1332, 0.3718], [0.1298, 0.3837]];
-const TEARDROP = [[0.035, 0.4], [0.07, 0.395], [0.095, 0.37], [0.1, 0.33], [0.09, 0.29], [0.075, 0.275], [0.055, 0.3], [0.05, 0.35], [0.035, 0.385]];
 
 // ---------------------------------------------------------------------------
 
@@ -864,7 +976,8 @@ export function buildGuitar(spec) {
   const seed = spec.seed ?? seedCounter++;
 
   // ---- body
-  let outline = B.outline;
+  const T = spec.trace ? TA[spec.trace] : null;
+  let outline = T ? { treble: T.treble, bass: T.bass } : B.outline;
   if (spec.bodyScale) outline = { treble: scaled(outline.treble, spec.bodyScale), bass: scaled(outline.bass, spec.bodyScale) };
   const bodyTop = outline.bass[outline.bass.length - 1][1];
   const pts = sampleOutline(outline);
@@ -877,7 +990,8 @@ export function buildGuitar(spec) {
 
   // ---- neck geometry
   const scale = spec.scale;
-  const bridgeY = spec.bridgeY;
+  // traced acoustics: the nut sits where the photo puts it, the saddle a scale length below
+  const bridgeY = T ? T.nutY - scale : spec.bridgeY;
   const nutY = bridgeY + scale;
   const frets = spec.frets ?? 22;
   const fretY = (n) => nutY - scale * (1 - Math.pow(2, -n / 12));
@@ -969,12 +1083,40 @@ export function buildGuitar(spec) {
   g.add(hsGroup);
   const hsMat = spec.headMaterial ?? neckMat;
   const hsShape = smoothShape(hs.outline, true, 160);
+  if (hs.slots) {
+    // slotted head: the slots go right through
+    const sl = hs.slots;
+    for (const x of [-sl.x, sl.x]) {
+      const h = new THREE.Path();
+      h.absarc(x, sl.y + sl.len / 2 - sl.w / 2, sl.w / 2, 0, Math.PI, false);
+      h.absarc(x, sl.y - sl.len / 2 + sl.w / 2, sl.w / 2, Math.PI, Math.PI * 2, false);
+      hsShape.holes.push(h);
+    }
+  }
   const hsGeo = new THREE.ExtrudeGeometry(hsShape, { depth: HEAD_T - 0.003, bevelEnabled: true, bevelSize: 0.0015, bevelThickness: 0.0015, bevelSegments: 4, curveSegments: 24 });
   hsGeo.translate(0, 0, -HEAD_T + 0.0015);
   metricUVs(hsGeo);
   add(hsGroup, hsGeo, hsMat);
   if (spec.headFace) add(hsGroup, metricUVs(new THREE.ShapeGeometry(hsShape)), spec.headFace, 0, 0, 0.0002);
   const hwMat = spec.hardware ?? M.chrome;
+  if (hs.decal && spec.headDecal !== false) {
+    // printed logos and inlays, traced from the photo, on a film over the face
+    const bounds = boundsOf(hs.outline, 0.003);
+    const mat = new THREE.MeshPhysicalMaterial({ map: decalTexture(hs.decal, bounds), transparent: true, depthWrite: false, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.04, polygonOffset: true, polygonOffsetFactor: -2 });
+    add(hsGroup, boundsUVs(new THREE.ShapeGeometry(smoothShape(inset(hs.outline, -0.0012), true, 160)), bounds), mat, 0, 0, 0.0003);
+  }
+  if (hs.fenderTruss) {
+    // truss-rod access hole just above the nut
+    const hole = new THREE.CircleGeometry(1, 24).scale(0.0026, 0.0048, 1);
+    add(hsGroup, hole, M.hole, 0.0002, 0.0075, 0.0002);
+  }
+  if (hs.bell) {
+    const bell = smoothShape(mirrorHalf(hs.bell), true, 80);
+    add(hsGroup, new THREE.ExtrudeGeometry(bell, { depth: 0.0006, bevelEnabled: true, bevelSize: 0.0004, bevelThickness: 0.0003, bevelSegments: 2 }), spec.trussCover ?? M.blackGloss, 0, 0, 0.0003);
+    // white edge bevel line
+    add(hsGroup, new THREE.ShapeGeometry(smoothShape(mirrorHalf(hs.bell), true, 80)).scale(1.08, 1.03, 1), M.white, 0, -0.0004, 0.00028);
+    for (const y of [0.006, 0.049]) screw(hsGroup, hwMat, 0, y, 0.0013, 0.0011);
+  }
   const posts = hs.posts(spec.strings);
   const hsPts = hsShape.getPoints(160);
   const postTops = posts.map(([x, y]) => {
@@ -989,23 +1131,16 @@ export function buildGuitar(spec) {
     for (const y of [0.016, 0.04]) screw(hsGroup, hwMat, 0, y, 0.0013, 0.0011);
   }
   if (hs.slots) {
-    for (const x of [-0.011, 0.011]) add(hsGroup, new THREE.BoxGeometry(0.01, 0.13, 0.0152), M.hole, x, 0.1, -0.007);
-    for (let i = 0; i < 3; i++) {
+    // nylon rollers across both slots, gold side plates, pearl buttons
+    const sl = hs.slots;
+    for (const y of sl.rollers) {
+      add(hsGroup, new THREE.CylinderGeometry(0.0045, 0.0045, sl.edge * 2 - 0.004, 16).rotateZ(Math.PI / 2), M.cream, 0, y, -0.0072);
       for (const s of [-1, 1]) {
-        add(hsGroup, new THREE.CylinderGeometry(0.0042, 0.0042, 0.07, 14).rotateZ(Math.PI / 2), M.white, 0, 0.06 + i * 0.04, -0.007);
-        add(hsGroup, lathe([[0, 0], [0.0062, 0], [0.0068, 0.004], [0.0062, 0.012], [0, 0.0125]], { segments: 24 }).rotateZ(-s * Math.PI / 2), M.pearl, s * 0.039, 0.06 + i * 0.04, -0.007);
-        add(hsGroup, new RoundedBoxGeometry(0.009, 0.012, 0.007, 2, 0.0015), M.gold, s * 0.034, 0.06 + i * 0.04, -0.007);
+        add(hsGroup, new RoundedBoxGeometry(0.003, 0.03, 0.009, 2, 0.001), M.gold, s * (sl.edge + 0.0015), y, -0.0072);
+        add(hsGroup, new THREE.CylinderGeometry(0.0014, 0.0014, 0.008, 8).rotateZ(Math.PI / 2), M.gold, s * (sl.edge + 0.006), y, -0.0072);
+        add(hsGroup, lathe([[0, 0], [0.0062, 0], [0.0068, 0.004], [0.0062, 0.012], [0, 0.0125]], { segments: 24 }).rotateZ(-s * Math.PI / 2), M.pearl, s * (sl.edge + 0.0095), y, -0.0072);
       }
     }
-  }
-  if (spec.logo) {
-    const logo = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.05, 0.015),
-      new THREE.MeshPhysicalMaterial({ map: spec.logo, transparent: true, alphaTest: 0.05, roughness: 0.3, clearcoat: 1, polygonOffset: true, polygonOffsetFactor: -2 }),
-    );
-    logo.position.set(spec.logoX ?? 0, spec.logoY ?? 0.165, 0.0003);
-    logo.rotation.z = spec.logoAngle ?? 0;
-    hsGroup.add(logo);
   }
   hsGroup.updateMatrix();
 
@@ -1018,9 +1153,10 @@ export function buildGuitar(spec) {
   const xn = Array.from({ length: n }, (_, i) => -spreadNut / 2 + (n === 1 ? 0.5 : i / (n - 1)) * spreadNut);
   const action = acoustic ? 0.0058 : spec.body === "bass" ? 0.0058 : 0.0044;
   const saddleTop = xb.map((x) => boardTopAt(x) + action);
+  const saddleSlant = acoustic && spec.body !== "classical" && spec.body !== "uke" ? (T ? 0.05 : 0.03) : 0;
   const guarded = !!spec.pickguard;
   const surfaceAt = (x, y) => topAt(x, y);
-  const ctx = { bridgeY, top: topAt(0, bridgeY), topAt, xb, saddleTop, hw: hwMat, R, tailGap: spec.tailGap ?? 0.062 };
+  const ctx = { bridgeY, top: topAt(0, bridgeY), topAt, xb, saddleTop, hw: hwMat, R, tailGap: spec.tailGap ?? 0.062, T };
   let anchors;
   if (acoustic) anchors = acousticBridge(g, ctx, spec);
   else if (spec.bridge === "tom") anchors = tuneOMatic(g, ctx);
@@ -1074,10 +1210,12 @@ export function buildGuitar(spec) {
         if (i === a || i === b) path.push(toGuitar(new THREE.Vector3(tx + (i === a ? -0.0022 : 0.0022), ty, 0.0042)));
       }
     } else if (hs.slots) {
-      path.push(toGuitar(new THREE.Vector3(xn[i] * 0.9, 0.06 + (i % 3) * 0.04, -0.004)));
+      // bass strings wind on the left rollers, trebles on the right; both E strings on the rollers nearest the nut
+      const sl = hs.slots;
+      path.push(toGuitar(new THREE.Vector3(Math.sign(xn[i]) * sl.x, sl.rollers[i < 3 ? i : 5 - i], -0.0028)));
     }
     path.push(new THREE.Vector3(xn[i], nutY, boardTopAt(xn[i]) + 0.0012 + r));
-    path.push(new THREE.Vector3(xb[i], bridgeY, saddleTop[i] + r));
+    path.push(new THREE.Vector3(xb[i], bridgeY + saddleSlant * xb[i], saddleTop[i] + r));
     for (const a of anchors[i]) path.push(a);
     for (let k = 0; k < path.length - 1; k++) g.add(cylinderBetween(path[k], path[k + 1], r, mat, { pitch }));
   }
@@ -1122,17 +1260,29 @@ export function buildGuitar(spec) {
     if (kind !== "round") for (const s of [-1, 1]) screw(g, hwMat, x + Math.cos(ang) * s * 0.0145, y + Math.sin(ang) * s * 0.0145, z + 0.0013, 0.0014);
   }
 
-  if (acoustic) {
-    const holeY = spec.soundHoleY;
-    const holeR = spec.soundHoleR;
-    add(g, new THREE.CircleGeometry(holeR, 64), M.hole, 0, holeY, zTop + 0.0004);
-    const rosMat = spec.rosette ?? M.black;
-    add(g, new THREE.RingGeometry(holeR * 1.12, holeR * 1.3, 96), rosMat, 0, holeY, zTop + 0.0005);
-    add(g, new THREE.RingGeometry(holeR * 1.06, holeR * 1.09, 96), M.cream, 0, holeY, zTop + 0.0005);
-    add(g, new THREE.RingGeometry(holeR * 1.33, holeR * 1.36, 96), M.cream, 0, holeY, zTop + 0.0005);
-    if (spec.acousticGuard) {
-      add(g, guardGeo(TEARDROP, 0.0006, 0), M.tortoise, 0, 0, zTop + 0.0001);
+  if (acoustic && T) {
+    const [hx, hy, hr] = T.hole;
+    add(g, new THREE.CircleGeometry(hr, 64), M.hole, hx, hy, zTop + 0.0004);
+    // rosette: the traced rings, drawn into one texture
+    const outer = Math.max(...T.rosette.map((b) => b[1]));
+    const N = 2048;
+    const c = document.createElement("canvas");
+    c.width = c.height = N;
+    const x2 = c.getContext("2d");
+    const px = (r) => (r / outer) * (N / 2);
+    for (const [r0, r1, col] of T.rosette) {
+      x2.beginPath();
+      x2.arc(N / 2, N / 2, px(r1), 0, Math.PI * 2);
+      x2.arc(N / 2, N / 2, px(r0), 0, Math.PI * 2, true);
+      x2.fillStyle = col;
+      x2.fill();
     }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    const rosMat = new THREE.MeshPhysicalMaterial({ map: tex, transparent: true, depthWrite: false, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.05, polygonOffset: true, polygonOffsetFactor: -2 });
+    add(g, new THREE.RingGeometry(hr - 0.0005, outer, 160, 1), rosMat, hx, hy, zTop + 0.0005);
+    if (T.guard) add(g, guardGeo(T.guard, 0.0006, 0), M.tortoise, 0, 0, zTop + 0.0001);
   }
 
   if (spec.fHoles) {
@@ -1140,7 +1290,16 @@ export function buildGuitar(spec) {
     for (const s of [-1, 1]) addFHole(g, s * fx, fy, s * tilt, topAt, len);
   }
 
-  for (const extra of spec.extras ?? []) extra(g, { zTop, bridgeY, nutY, topAt, head: hsGroup, hw: hwMat });
+  const edgeAt = (y, side = -1) => {
+    const half = side < 0 ? outline.bass : outline.treble;
+    for (let i = 1; i < half.length; i++) {
+      const [x0, y0] = half[i - 1];
+      const [x1, y1] = half[i];
+      if ((y - y0) * (y - y1) <= 0 && y1 !== y0) return side * (x0 + ((x1 - x0) * (y - y0)) / (y1 - y0));
+    }
+    return 0;
+  };
+  for (const extra of spec.extras ?? []) extra(g, { zTop, bridgeY, nutY, topAt, head: hsGroup, hw: hwMat, edgeAt, thickness: B.thickness });
 
   // strap buttons: bottom centre and the tip of the bass horn
   const strapGeo = lathe([[0, 0], [0.0052, 0], [0.0052, 0.0016], [0.0028, 0.0034], [0.0026, 0.0068], [0.0058, 0.0084], [0.0058, 0.0098], [0.0042, 0.0112], [0, 0.0116]], { segments: 28 });
@@ -1260,7 +1419,7 @@ function consolidate(g) {
 // ---------------------------------------------------------------------------
 // The collection.
 
-export function buildCollection(labels) {
+export function buildCollection() {
   const out = {};
 
   out.helloKittyStrat = buildGuitar({
@@ -1271,18 +1430,19 @@ export function buildCollection(labels) {
     scale: 0.648,
     bridgeY: 0.136,
     frets: 21,
-    headstock: "fender",
+    headstock: "hk",
     neckMaterial: WOOD.maple,
     boardMaterial: WOOD.maple,
     dotMaterial: paint(0xd80f27),
     headMaterial: paint(0xf5a0c4),
     nutWidth: 0.042,
     strings: 6,
-    pickguard: guard(STRAT_GUARD, M.white, { screws: 11 }),
+    // Hello Kitty's face: guard outline and printed artwork traced from the photo
+    pickguard: guard(TRACED.hkGuard.outline, M.white, { ply: null, screws: 9, decal: TRACED.hkGuard.decal }),
+    buttonMaterial: M.white,
     pickups: [{ type: "humbucker", y: 0.182, angle: -0.08, mat: M.agedWhite, open: true, poles: M.chrome }],
     knobs: [[0.1016, 0.1395]],
     knobMaterial: M.white,
-    extras: [helloKittyBow],
   });
 
   out.telecaster = buildGuitar({
@@ -1309,10 +1469,6 @@ export function buildCollection(labels) {
     knobLift: 0.0015,
     switch: { type: "blade", at: [0.0885, 0.19], angle: 0, tip: M.black },
     extras: [teleControlPlate],
-    logo: labels?.fender,
-    logoX: 0.019,
-    logoY: 0.1,
-    logoAngle: 1.2,
   });
 
   out.es355 = buildGuitar({
@@ -1344,7 +1500,7 @@ export function buildCollection(labels) {
     knobMaterial: plastic(0x120d0b, 0.25, 0.8),
     switch: { type: "toggle", at: [0.085, 0.204], tip: plastic(0xe08a1a, 0.3, 0.6) },
     jack: [0.077, 0.067, 0, "round"],
-    extras: [esGuard, varitone, splitDiamond],
+    extras: [esGuard, varitone],
   });
 
   out.prs277 = buildGuitar({
@@ -1362,7 +1518,7 @@ export function buildCollection(labels) {
     gauges: "baritone",
     headstock: "prs",
     headMaterial: WOOD.mahogany,
-    headFace: paint(0x1a2731),
+    headFace: paint(0x070707),
     neckMaterial: WOOD.mahogany,
     boardMaterial: WOOD.rosewood,
     strings: 6,
@@ -1406,7 +1562,7 @@ export function buildCollection(labels) {
     frets: 22,
     headstock: "bass",
     headAngle: 0.1,
-    headMaterial: paint(0x24100a),
+    headMaterial: M.blackGloss,
     neckMaterial: WOOD.mapleSatin,
     boardMaterial: WOOD.rosewood,
     nutWidth: 0.045,
@@ -1424,45 +1580,38 @@ export function buildCollection(labels) {
     name: "Taylor 214ce",
     body: "ga-cut",
     seed: 214,
-    finish: { type: "natural", wood: "spruce", colors: ["#fff4dc"] },
+    finish: { type: "natural", wood: "spruce", colors: ["#ffac72"] },
     sideMaterial: woodMat("rosewood", { seed: 215, roughness: 0.5, clearcoat: 1, clearcoatRoughness: 0.05, w: 512, h: 512 }),
     scale: 0.645,
-    bridgeY: 0.51 - 0.645 * Math.pow(2, -14 / 12),
+    trace: "taylor",
     frets: 20,
-    headstock: "acoustic",
-    headMaterial: M.blackGloss,
+    headstock: "taylor",
+    headMaterial: WOOD.ebony,
     neckMaterial: WOOD.mahogany,
     boardMaterial: WOOD.ebony,
     strings: 6,
     hardware: M.chrome,
-    soundHoleY: 0.335,
-    soundHoleR: 0.05,
     binding: M.black,
-    acousticGuard: true,
   });
 
   out.yamahaFSC = buildGuitar({
     name: "Yamaha FSC-TA TransAcoustic",
     body: "ga-cut",
     seed: 18,
-    bodyScale: 0.97,
-    finish: { type: "stain", wood: "spruce", colors: ["#e4a44e", "#a8561b", "#3a1406", "#1a0804"], burstWidth: 0.08 },
-    sideMaterial: paint(0x2a1207),
+    finish: { type: "stain", wood: "spruce", colors: ["#d8680a", "#c24c08", "#7a0c06", "#1c0303"], burstWidth: 0.13 },
+    sideMaterial: woodMat("mahogany", { seed: 19, tint: 0xffc094, roughness: 0.5, clearcoat: 1, clearcoatRoughness: 0.05, w: 512, h: 512 }),
     scale: 0.634,
-    bridgeY: 0.51 * 0.97 - 0.634 * Math.pow(2, -14 / 12),
+    trace: "fsc",
     frets: 20,
-    headstock: "acoustic",
-    headMaterial: M.blackGloss,
+    headstock: "fsc",
+    headMaterial: paint(0x4a1a12),
     neckMaterial: WOOD.nato,
     boardMaterial: WOOD.rosewood,
     bridgeMaterial: WOOD.rosewood,
     pinMaterial: M.white,
     strings: 6,
     hardware: M.chrome,
-    soundHoleY: 0.325,
-    soundHoleR: 0.048,
     binding: M.cream,
-    acousticGuard: true,
     extras: [transAcousticKnobs],
   });
 
@@ -1470,23 +1619,20 @@ export function buildCollection(labels) {
     name: "Yamaha CG-TA TransAcoustic Classical",
     body: "classical",
     seed: 46,
-    finish: { type: "natural", wood: "spruce", colors: ["#fff1d6"] },
+    finish: { type: "natural", wood: "spruce", colors: ["#e8a21a"] },
     sideMaterial: woodMat("nato", { seed: 47, roughness: 0.5, clearcoat: 1, clearcoatRoughness: 0.05, w: 512, h: 512 }),
     scale: 0.65,
-    bridgeY: 0.49 - 0.325,
+    trace: "cg",
     frets: 19,
     inlays: false,
     headstock: "classical",
-    headMaterial: WOOD.nato,
+    headMaterial: WOOD.rosewood,
     neckMaterial: WOOD.nato,
     boardMaterial: WOOD.rosewood,
     bridgeMaterial: WOOD.rosewood,
     nutWidth: 0.052,
     heelWidth: 0.062,
     strings: 6,
-    soundHoleY: 0.315,
-    soundHoleR: 0.043,
-    rosette: new THREE.MeshStandardMaterial({ color: 0x2c6a52, roughness: 0.5 }),
     binding: WOOD.mahogany,
     extras: [transAcousticKnobs],
   });
@@ -1495,14 +1641,15 @@ export function buildCollection(labels) {
     name: "Mitchell MU100CE Concert Ukulele",
     body: "uke",
     seed: 100,
-    finish: { type: "natural", wood: "koa", colors: ["#ffffff"] },
+    finish: { type: "natural", wood: "koa", colors: ["#ffe2a6"], flame: 0.22 },
     sideMaterial: woodMat("koa", { seed: 101, roughness: 0.5, clearcoat: 1, clearcoatRoughness: 0.05, w: 512, h: 512 }),
     scale: 0.38,
-    bridgeY: 0.49 * 0.62 - 0.38 * Math.pow(2, -14 / 12),
+    trace: "uke",
     frets: 18,
     inlays: false,
     headstock: "uke",
-    headMaterial: WOOD.mahogany,
+    buttonMaterial: M.black,
+    headMaterial: woodMat("koa", { seed: 102, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05, w: 512, h: 512 }),
     neckMaterial: WOOD.mahogany,
     boardMaterial: WOOD.rosewood,
     bridgeMaterial: WOOD.rosewood,
@@ -1510,8 +1657,6 @@ export function buildCollection(labels) {
     heelWidth: 0.042,
     strings: 4,
     bridgeSpread: 0.04,
-    soundHoleY: 0.2,
-    soundHoleR: 0.026,
     binding: M.cream,
   });
 
@@ -1519,29 +1664,6 @@ export function buildCollection(labels) {
 }
 
 // --- per-model details -------------------------------------------------------
-
-function helloKittyBow(g, { zTop }) {
-  // A red bow on the lower bout, plus three white dots like the factory stickers.
-  const red = paint(0xd80f27);
-  const bow = new THREE.Group();
-  for (const s of [-1, 1]) {
-    const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.022, 32, 18), red);
-    lobe.scale.set(1.2, 0.85, 0.22);
-    lobe.position.set(s * 0.025, 0, 0);
-    lobe.rotation.z = s * 0.15;
-    bow.add(lobe);
-  }
-  const knot = new THREE.Mesh(new THREE.SphereGeometry(0.011, 24, 14), red);
-  knot.scale.set(1, 1, 0.4);
-  bow.add(knot);
-  bow.position.set(-0.075, 0.06, zTop + 0.004);
-  bow.rotation.z = 0.35;
-  g.add(bow);
-  const white = paint(0xffffff);
-  for (const [x, y] of [[0.075, 0.03], [0.11, 0.368], [-0.128, 0.405]]) {
-    add(g, new THREE.CylinderGeometry(0.008, 0.008, 0.0004, 32).rotateX(Math.PI / 2), white, x, y, zTop + 0.0002);
-  }
-}
 
 function teleControlPlate(g, { zTop }) {
   const plate = add(g, new RoundedBoxGeometry(0.032, 0.156, 0.0016, 3, 0.0007), M.chrome, 0.0885, 0.139, zTop + 0.0008);
@@ -1569,19 +1691,10 @@ function varitone(g, { topAt }) {
   addKnob(g, "tophat", M.black, x, y, z + 0.0008, 0.0085);
 }
 
-function splitDiamond(g, { head }) {
-  // tall split diamond, as on the photo: a pointed top half and a split lower half
-  const parts = [
-    [[-0.015, 0.112], [0, 0.158], [0.015, 0.112], [0, 0.121]],
-    [[-0.016, 0.106], [-0.002, 0.096], [-0.002, 0.064]],
-    [[0.016, 0.106], [0.002, 0.096], [0.002, 0.064]],
-  ];
-  for (const p of parts) add(head, new THREE.ShapeGeometry(new THREE.Shape(p.map(([x, y]) => new THREE.Vector2(x, y)))), M.pearl, 0, 0, 0.0003);
-}
-
-function transAcousticKnobs(g, { zTop }) {
-  // TransAcoustic control knobs sit on the upper bout side; show them on top edge.
-  for (let i = 0; i < 3; i++) {
-    add(g, new THREE.CylinderGeometry(0.006, 0.006, 0.01, 20).rotateZ(Math.PI / 2), M.black, -0.145 + i * 0.003, 0.375 + i * 0.022, zTop - 0.03);
+function transAcousticKnobs(g, { zTop, edgeAt }) {
+  // TransAcoustic knobs poke out of the bass-side rim of the upper bout, in a triangle (from the photos)
+  for (const [y, dz] of [[0.372, -0.016], [0.384, -0.024], [0.384, -0.009]]) {
+    const x = edgeAt(y, -1);
+    add(g, new THREE.CylinderGeometry(0.0055, 0.0055, 0.008, 24).rotateZ(Math.PI / 2), M.black, x - 0.003, y, zTop + dz);
   }
 }

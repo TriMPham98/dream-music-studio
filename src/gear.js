@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { fabricTexture, grainTexture, labelTexture } from "./textures.js";
+import { TRACED } from "./traced.js";
 
 function mesh(geo, mat, x = 0, y = 0, z = 0, parent) {
   const m = new THREE.Mesh(geo, mat);
@@ -101,23 +102,50 @@ export function buildAmp() {
 // Pedalboard, signal chain right → left (guitar plugs in on the right, the
 // last pedal on the left feeds the amp).
 
+// Footprints, hardware positions and printed artwork are traced from top-down
+// product photos (src/traced.js): x from the left edge, z from the back edge, in mm.
+const TP = TRACED.pedals;
 const PEDALS = [
-  {
-    id: "volume",
-    w: 0.092, l: 0.27, h: 0.07,
-    color: "#1a1a1a",
-    label: [{ text: "ERNIE BALL", y: 0.2, font: "bold 52px Arial" }, { text: "VP JR · TUNER", y: 0.8, font: "bold 40px Arial", color: "#aaa" }],
-    labelBg: "#161616",
-    kind: "treadle",
-  },
-  { id: "whitey", w: 0.066, l: 0.118, h: 0.04, color: "#f2efe8", label: [{ text: "JHS", y: 0.18, font: "bold 80px Arial", color: "#222" }, { text: "WHITEY", y: 0.55, font: "bold 66px Arial", color: "#d22" }, { text: "TIGHTY", y: 0.78, font: "bold 66px Arial", color: "#d22" }], knobs: 2, fg: "#222" },
-  { id: "fuzz69", w: 0.072, l: 0.12, h: 0.045, color: "#2b2a6e", label: [{ text: "FULLTONE", y: 0.2, font: "bold 52px Arial", color: "#ddd" }, { text: "'69", y: 0.6, font: "italic bold 150px Georgia", color: "#f0d070" }], knobs: 4 },
-  { id: "ts9", w: 0.074, l: 0.125, h: 0.05, color: "#2fa045", label: [{ text: "TUBE SCREAMER", y: 0.45, font: "bold 46px Arial", color: "#111" }, { text: "TS9", y: 0.72, font: "bold 90px Arial", color: "#111" }], knobs: 3, fg: "#111" },
-  { id: "mako", w: 0.112, l: 0.122, h: 0.05, color: "#232628", label: [{ text: "WALRUS AUDIO", y: 0.16, font: "bold 40px Arial", color: "#c9b27a" }, { text: "MAKO M1", y: 0.42, font: "bold 70px Arial", color: "#c9b27a" }, { text: "MKII", y: 0.62, font: "bold 50px Arial", color: "#888" }], knobs: 6, switches: 2 },
-  { id: "dd200", w: 0.101, l: 0.138, h: 0.056, color: "#e9e9e6", label: [{ text: "BOSS DD-200", y: 0.22, font: "bold 52px Arial", color: "#222" }, { text: "DIGITAL DELAY", y: 0.4, font: "bold 34px Arial", color: "#555" }], knobs: 5, switches: 3, fg: "#222", screen: true },
-  { id: "cloudburst", w: 0.067, l: 0.114, h: 0.045, color: "#a8c6d6", label: [{ text: "strymon", y: 0.2, font: "bold 56px Arial", color: "#1d2c3a" }, { text: "cloudburst", y: 0.78, font: "italic 52px Georgia", color: "#1d2c3a" }], knobs: 4, fg: "#1d2c3a" },
-  { id: "ditto", w: 0.073, l: 0.125, h: 0.048, color: "#c6c8cb", metal: true, label: [{ text: "DITTO+", y: 0.25, font: "bold 70px Arial", color: "#111" }, { text: "LOOPER", y: 0.45, font: "bold 40px Arial", color: "#333" }], knobs: 1, fg: "#111", screen: true },
-];
+  { id: "volume", kind: "treadle", finish: { roughness: 0.55, clearcoat: 0 } },
+  { id: "whitey", finish: { roughness: 0.35, clearcoat: 0.3 } },
+  { id: "fuzz69", finish: { roughness: 0.62, clearcoat: 0.2, wrinkle: true } },
+  { id: "ts9", finish: { roughness: 0.45, clearcoat: 0.25 } },
+  { id: "mako", finish: { roughness: 0.5, clearcoat: 0.2 } },
+  { id: "dd200", finish: { roughness: 0.45, clearcoat: 0.2, metalness: 0.25 } },
+  { id: "cloudburst", finish: { roughness: 0.4, clearcoat: 0.3 } },
+  { id: "ditto", finish: { roughness: 0.6, clearcoat: 0.1 } },
+].map((p) => {
+  const [w, l, h] = TP[p.id].hw.dim.map((v) => v / 1000);
+  return { ...p, w, l, h, t: TP[p.id] };
+});
+
+/** Flat colour layers ([colour, [[x, y, ...] in 10 µm]], even-odd) painted into a texture over [-w/2, w/2] × [-l/2, l/2]. */
+function traceTexture(layers, w, l, bg, ppm = 9000) {
+  const s = Math.min(ppm, 2048 / Math.max(w, l));
+  const c = document.createElement("canvas");
+  c.width = Math.round(w * s);
+  c.height = Math.round(l * s);
+  const x = c.getContext("2d");
+  x.fillStyle = bg;
+  x.fillRect(0, 0, c.width, c.height);
+  for (const [col, polys] of layers) {
+    x.beginPath();
+    for (const p of polys) {
+      for (let i = 0; i < p.length; i += 2) {
+        const px = (p[i] / 1e5 + w / 2) * s;
+        const py = (l / 2 - p[i + 1] / 1e5) * s;
+        i ? x.lineTo(px, py) : x.moveTo(px, py);
+      }
+      x.closePath();
+    }
+    x.fillStyle = col;
+    x.fill("evenodd");
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
 
 export const PEDAL_IDS = PEDALS.map((p) => p.id);
 
@@ -146,18 +174,27 @@ export function buildPedalboard() {
     mesh(new THREE.BoxGeometry(0.04, 0.1, 0.03), alu, x, -0.04, -BD / 2 + 0.02, g);
   }
 
-  // Voodoo Lab Pedal Power 2 Plus, mounted under the deck at the back.
-  const psu = mesh(new THREE.BoxGeometry(0.21, 0.04, 0.09), new THREE.MeshStandardMaterial({ color: 0x0c0c0c, metalness: 0.5, roughness: 0.4 }), 0.1, -0.04, -0.08, frame);
+  // Voodoo Lab Pedal Power 2 Plus, mounted under the deck at the back; label traced from its top,
+  // the eight outputs, SAG knobs and LED on the face toward the back.
+  const pp = TP.psu;
+  const [pw, pd, ph] = pp.hw.dim.map((v) => v / 1000);
+  const psu = new THREE.Group();
   psu.name = "psu";
-  const psuLabel = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.2, 0.038),
-    new THREE.MeshBasicMaterial({ map: labelTexture([{ text: "VOODOO LAB  ·  PEDAL POWER 2 PLUS", y: 0.5, font: "bold 30px Arial", color: "#e8c040" }], { w: 768, h: 140, bg: "#0c0c0c" }) }),
-  );
-  psuLabel.position.set(0.1, -0.04, -0.08 - 0.0455);
-  psuLabel.rotation.y = Math.PI;
-  frame.add(psuLabel);
-  // its blue power LED faces the back
-  mesh(new THREE.SphereGeometry(0.003, 8, 6), new THREE.MeshBasicMaterial({ color: 0x3aa0ff }), 0.19, -0.03, -0.126, frame);
+  psu.position.set(0.1, -0.06, -0.08);
+  frame.add(psu);
+  const psuMat = new THREE.MeshStandardMaterial({ color: 0x202022, metalness: 0.4, roughness: 0.55 });
+  mesh(roundedBox(pw, ph, pd, 0.003), psuMat, 0, 0, 0, psu);
+  const psuTop = new THREE.Mesh(new THREE.PlaneGeometry(pw - 0.002, pd - 0.002), new THREE.MeshStandardMaterial({ map: traceTexture(pp.decal, pw, pd, pp.bg), metalness: 0.3, roughness: 0.6 }));
+  psuTop.rotation.x = -Math.PI / 2;
+  psuTop.position.y = ph / 2 + 0.0003;
+  psu.add(psuTop);
+  for (let i = 0; i < 8; i++) {
+    const jx = pw / 2 - 0.035 - i * 0.0215;
+    mesh(new THREE.BoxGeometry(0.011, 0.011, 0.002), blackPlastic, jx, -0.003, -pd / 2 - 0.001, psu);
+    mesh(new THREE.CylinderGeometry(0.0013, 0.0013, 0.003, 8).rotateX(Math.PI / 2), steel, jx, -0.003, -pd / 2 - 0.002, psu);
+  }
+  for (const jx of [-pw / 2 + 0.03, -pw / 2 + 0.05]) mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.008, 16).rotateX(Math.PI / 2), blackPlastic, jx, 0.008, -pd / 2 - 0.004, psu);
+  mesh(new THREE.SphereGeometry(0.0022, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a1a }), pw / 2 - 0.013, -0.003, -pd / 2 - 0.001, psu);
 
   const pedals = {};
   const gap = 0.012;
@@ -199,68 +236,173 @@ export function buildPedalboard() {
   return g;
 }
 
+const knobBlack = new THREE.MeshPhysicalMaterial({ color: 0x0c0c0c, roughness: 0.35, clearcoat: 0.6 });
+const knobLine = new THREE.MeshBasicMaterial({ color: 0xf4f4f0 });
+const brushed = new THREE.MeshStandardMaterial({ color: 0xd8d8d8, metalness: 1, roughness: 0.28 });
+
+function knurled(r0, r1, h, ribs = 36, depth = 0.04) {
+  const geo = new THREE.CylinderGeometry(r1, r0, h, ribs * 2, 1);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const a = Math.atan2(p.getZ(i), p.getX(i));
+    const k = 1 - depth * (0.5 + 0.5 * Math.cos(a * ribs));
+    p.setX(i, p.getX(i) * k);
+    p.setZ(i, p.getZ(i) * k);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** A knob standing on the face at (x, z); radius r in metres; pointer at angle a (0 = toward the back). */
+function pedalKnob(g, style, x, y, z, r, a) {
+  const k = new THREE.Group();
+  k.position.set(x, y, z);
+  k.rotation.y = -a;
+  g.add(k);
+  const line = (len, top, w = 0.0011) => mesh(new THREE.BoxGeometry(w, 0.0004, len), knobLine, 0, top + 0.0002, -r * 0.55 + len / 2 - r * 0.1, k);
+  if (style === "skirt") {
+    // TS9: black knurled cap on a wide skirt with a silver insert
+    mesh(new THREE.CylinderGeometry(r, r, 0.003, 40), knobBlack, 0, 0.0015, 0, k);
+    mesh(knurled(r * 0.68, r * 0.62, 0.012, 28, 0.06), knobBlack, 0, 0.009, 0, k);
+    mesh(new THREE.CylinderGeometry(r * 0.48, r * 0.48, 0.0008, 32), brushed, 0, 0.0151, 0, k);
+    mesh(new THREE.BoxGeometry(0.0012, 0.0005, r * 0.5), knobBlack, 0, 0.0157, -r * 0.22, k);
+    mesh(new THREE.BoxGeometry(0.0012, 0.0006, r * 0.3), knobLine, 0, 0.0031, -r * 0.82, k);
+  } else if (style === "knurl" || style === "chrome") {
+    // machined metal knob: knurled skirt, cone-turned top
+    const h = style === "chrome" ? 0.014 : 0.015;
+    mesh(knurled(r, r * 0.97, h * 0.7, 48, 0.035), brushed, 0, h * 0.35, 0, k);
+    mesh(new THREE.CylinderGeometry(r * 0.25, r * 0.92, h * 0.3, 40), brushed, 0, h * 0.85, 0, k);
+    if (style === "knurl") mesh(new THREE.SphereGeometry(0.0008, 8, 6), knobLine, 0, h * 0.86, -r * 0.62, k);
+    else mesh(new THREE.BoxGeometry(0.0008, 0.0004, r * 0.5), knobBlack, 0, h + 0.0001, -r * 0.5, k);
+  } else if (style === "mini") {
+    mesh(knurled(r, r * 0.9, 0.008, 18, 0.05), knobBlack, 0, 0.004, 0, k);
+  } else {
+    // black plastic knobs: whitey's chunky knurled caps, the '69's pointer knobs, Strymon/TC caps
+    const h = style === "pointer" ? 0.019 : style === "ditto" ? 0.018 : style === "chicken" ? 0.014 : 0.016;
+    mesh(knurled(r, r * 0.9, h, style === "chicken" ? 12 : 30, style === "chicken" ? 0.07 : 0.035), knobBlack, 0, h / 2, 0, k);
+    if (style === "pointer") mesh(new THREE.CylinderGeometry(r * 1.15, r * 1.2, 0.003, 32), knobBlack, 0, 0.0015, 0, k);
+    line(r * 0.6, h, style === "chicken" ? 0.0016 : 0.0011);
+  }
+}
+
+function footswitch(g, style, x, y, z) {
+  if (style === "nut") {
+    // Whitey: big hex nut round a dark-capped button
+    mesh(new THREE.CylinderGeometry(0.0095, 0.0095, 0.004, 6), brushed, x, y + 0.002, z, g);
+    mesh(new THREE.CylinderGeometry(0.0062, 0.0066, 0.009, 24), new THREE.MeshStandardMaterial({ color: 0x4a3530, metalness: 0.6, roughness: 0.5 }), x, y + 0.0065, z, g);
+    return;
+  }
+  if (style === "ditto") {
+    mesh(new THREE.CylinderGeometry(0.0125, 0.0135, 0.004, 40), chrome, x, y + 0.002, z, g);
+  }
+  mesh(new THREE.CylinderGeometry(0.0072, 0.0072, 0.0025, 6), chrome, x, y + 0.00125, z, g);
+  mesh(new THREE.CylinderGeometry(0.0052, 0.0056, 0.008, 24), chrome, x, y + 0.0065, z, g);
+  mesh(new THREE.CylinderGeometry(0.0062, 0.0058, 0.006, 28), chrome, x, y + 0.012, z, g);
+}
+
+const LED = { red: 0xff2a1a, white: 0xe8f4ff, cyan: 0x50d8ff, bezel: 0xff2a1a };
+
 function buildPedal(p) {
   const g = new THREE.Group();
   g.name = p.id;
-  const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: p.color,
-    metalness: p.metal ? 0.9 : 0.25,
-    roughness: p.metal ? 0.3 : 0.4,
-    clearcoat: p.metal ? 0 : 0.5,
-  });
+  const { hw, bg, decal } = p.t;
+  const at = ([x, z]) => [x / 1000 - p.w / 2, z / 1000 - p.l / 2];
+  const bodyMat = new THREE.MeshPhysicalMaterial({ color: bg, metalness: p.finish.metalness ?? 0.15, roughness: p.finish.roughness, clearcoat: p.finish.clearcoat, clearcoatRoughness: 0.25 });
+  const faceMat = new THREE.MeshPhysicalMaterial({ map: traceTexture(decal, p.w, p.l, bg), metalness: p.finish.metalness ?? 0.1, roughness: p.finish.roughness, clearcoat: p.finish.clearcoat, clearcoatRoughness: 0.25 });
+  if (p.finish.wrinkle) {
+    faceMat.bumpMap = bodyMat.bumpMap = wrinkle();
+    faceMat.bumpScale = bodyMat.bumpScale = 0.5;
+  }
+  const face = (w, l, y, mat, parent = g) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = y;
+    parent.add(m);
+    return m;
+  };
   if (p.kind === "treadle") {
-    mesh(roundedBox(p.w, p.h * 0.45, p.l, 0.008), bodyMat, 0, p.h * 0.22, 0, g);
-    const treadle = mesh(roundedBox(p.w - 0.01, 0.018, p.l - 0.02, 0.006), bodyMat, 0, p.h * 0.6, 0, g);
-    treadle.rotation.x = -0.12;
-    const grip = mesh(new THREE.BoxGeometry(p.w - 0.02, 0.002, p.l - 0.05), rubber, 0, 0.01, 0, treadle);
-    grip.position.set(0, 0.0095, 0);
-    const label = new THREE.Mesh(new THREE.PlaneGeometry(p.w - 0.025, 0.035), new THREE.MeshBasicMaterial({ map: labelTexture(p.label, { w: 512, h: 200, bg: p.labelBg, fg: "#ddd" }) }));
-    label.rotation.x = -Math.PI / 2;
-    label.position.set(0, p.h * 0.45 + 0.001, p.l / 2 - 0.012);
-    label.rotation.x = -Math.PI / 2 + 0;
-    g.add(label);
-    // tuner LED strip on the side
-    mesh(new THREE.BoxGeometry(0.002, 0.006, 0.05), new THREE.MeshBasicMaterial({ color: 0x40ff70 }), p.w / 2 + 0.001, p.h * 0.25, 0.04, g);
+    // Ernie Ball VPJR: low base, rocking treadle carrying the logo and tuner window
+    mesh(roundedBox(p.w, 0.026, p.l, 0.006), bodyMat, 0, 0.013, 0, g);
+    const tr = new THREE.Group();
+    tr.position.set(0, 0.04, 0.02);
+    tr.rotation.x = -0.1;
+    g.add(tr);
+    mesh(roundedBox(p.w - 0.002, 0.022, p.l - 0.006, 0.006), bodyMat, 0, 0, 0, tr);
+    const top = face(p.w - 0.006, p.l - 0.01, 0.0112, faceMat, tr);
+    top.material.roughness = 0.85;
+    // the tuner display glows behind its window
+    const [wx0, wx1, wz0, wz1] = hw.window;
+    const win = face((wx1 - wx0) / 1000, (wz1 - wz0) / 1000, 0.0114, new THREE.MeshPhysicalMaterial({ color: 0x000000, transparent: true, opacity: 0.25, roughness: 0.05, clearcoat: 1 }), tr);
+    win.position.x = (wx0 + wx1) / 2000 - p.w / 2;
+    win.position.z = (wz0 + wz1) / 2000 - p.l / 2;
     return g;
   }
-  mesh(roundedBox(p.w, p.h, p.l, 0.008), bodyMat, 0, p.h / 2, 0, g);
-  // printed face
-  const face = new THREE.Mesh(
-    new THREE.PlaneGeometry(p.w - 0.006, p.l - 0.006),
-    new THREE.MeshStandardMaterial({ map: labelTexture(p.label, { w: 512, h: Math.round((512 * p.l) / p.w), bg: p.color, fg: p.fg ?? "#fff" }), roughness: p.metal ? 0.35 : 0.45, metalness: p.metal ? 0.7 : 0.1 }),
-  );
-  face.rotation.x = -Math.PI / 2;
-  face.position.y = p.h + 0.0006;
-  g.add(face);
-  // knobs across the top third
-  const k = p.knobs ?? 0;
-  const rows = k > 4 ? 2 : 1;
-  const perRow = Math.ceil(k / rows);
-  const knobMat = new THREE.MeshStandardMaterial({ color: p.id === "ts9" ? 0x111111 : p.id === "whitey" ? 0x111111 : 0x1c1c1c, roughness: 0.35 });
-  let n = 0;
-  for (let r = 0; r < rows; r++) {
-    for (let i = 0; i < perRow && n < k; i++, n++) {
-      const kx = perRow === 1 ? 0 : -p.w / 2 + 0.016 + (i * (p.w - 0.032)) / (perRow - 1);
-      const kz = -p.l / 2 + 0.022 + r * 0.026 + (p.id === "ts9" ? 0.01 : 0);
-      mesh(new THREE.CylinderGeometry(0.0065, 0.0075, 0.014, 18), knobMat, kx, p.h + 0.007, kz, g);
-      mesh(new THREE.BoxGeometry(0.0012, 0.0008, 0.006), new THREE.MeshBasicMaterial({ color: 0xffffff }), kx, p.h + 0.0145, kz - 0.002, g);
-    }
+  const deck = hw.treadle ? p.h - 0.012 : p.h; // TS9: the face sits below the switch treadle
+  mesh(roundedBox(p.w, deck, p.l, 0.006), bodyMat, 0, deck / 2, 0, g);
+  face(p.w - 0.004, p.l - 0.004, deck + 0.0004, faceMat);
+  if (hw.treadle) {
+    const [x0, z0, x1, z1] = hw.treadle;
+    const tw = (x1 - x0) / 1000;
+    const tl = (z1 - z0) / 1000;
+    const t = new THREE.Group();
+    t.position.set((x0 + x1) / 2000 - p.w / 2, deck, (z0 + z1) / 2000 - p.l / 2);
+    t.rotation.x = 0.03;
+    g.add(t);
+    const td = hw.treadleDecal;
+    mesh(roundedBox(tw, 0.011, tl, 0.003), new THREE.MeshStandardMaterial({ color: 0x1a1d1c, roughness: 0.45 }), 0, 0.0055, 0, t);
+    face(tw - 0.002, tl - 0.002, 0.0112, new THREE.MeshStandardMaterial({ map: traceTexture(td.layers, tw, tl, td.bg), metalness: 0.55, roughness: 0.4 }), t);
   }
-  if (p.screen) {
-    mesh(new THREE.BoxGeometry(p.w * 0.45, 0.001, 0.022), new THREE.MeshBasicMaterial({ color: p.id === "dd200" ? 0x88b8ff : 0xff5a3a }), 0, p.h + 0.0008, -p.l / 2 + 0.065, g);
+  const top = deck + 0.0004;
+  (hw.knobs ?? []).forEach(([x, z, r, style], i) => {
+    const [kx, kz] = at([x, z]);
+    pedalKnob(g, style, kx, top, kz, r / 1000, [-2.2, 0.5, -0.4, 1.2, 0.2, -1.0, 2.0][i % 7]);
+  });
+  for (const [x, z, style] of hw.switches ?? []) {
+    const [sx, sz] = at([x, z]);
+    footswitch(g, style, sx, top, sz);
   }
-  // footswitch(es)
-  const sw = p.switches ?? 1;
-  for (let i = 0; i < sw; i++) {
-    const sx = sw === 1 ? 0 : -p.w / 2 + 0.018 + (i * (p.w - 0.036)) / (sw - 1);
-    mesh(new THREE.CylinderGeometry(0.006, 0.0075, 0.014, 16), chrome, sx, p.h + 0.007, p.l / 2 - 0.022, g);
+  for (const [x, z, col] of hw.leds ?? []) {
+    const [lx, lz] = at([x, z]);
+    if (col === "bezel") mesh(new THREE.CylinderGeometry(0.0042, 0.0045, 0.003, 24), chrome, lx, top + 0.0015, lz, g);
+    const led = mesh(new THREE.SphereGeometry(col === "bezel" ? 0.0025 : 0.0022, 12, 8), new THREE.MeshStandardMaterial({ color: LED[col], emissive: LED[col], emissiveIntensity: col === "white" || col === "cyan" ? 2.5 : 1.5 }), lx, top + (col === "bezel" ? 0.003 : 0.0008), lz, g);
+    led.castShadow = false;
   }
-  // status LED
-  const led = mesh(new THREE.SphereGeometry(0.0022, 8, 6), new THREE.MeshBasicMaterial({ color: p.id === "ts9" ? 0xff2020 : p.id === "cloudburst" ? 0x40c0ff : 0xff3030 }), 0, p.h + 0.002, p.l / 2 - 0.04, g);
-  led.castShadow = false;
+  for (const [x, z] of hw.buttons ?? []) {
+    const [bx, bz] = at([x, z]);
+    mesh(roundedBox(0.0085, 0.003, 0.0055, 0.0015), blackPlastic, bx, top + 0.0015, bz, g);
+  }
+  if (hw.toggle) {
+    const [tx, tz] = at(hw.toggle);
+    mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.002, 6), chrome, tx, top + 0.001, tz, g);
+    const lever = mesh(new THREE.CylinderGeometry(0.0009, 0.0012, 0.009, 10), chrome, tx, top + 0.006, tz + 0.0012, g);
+    lever.rotation.x = 0.3;
+  }
   // jacks on both sides
-  for (const s of [-1, 1]) mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.006, 12).rotateZ(Math.PI / 2), steel, s * (p.w / 2 + 0.002), p.h * 0.6, -p.l / 2 + 0.03, g);
+  for (const s of [-1, 1]) mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.006, 12).rotateZ(Math.PI / 2), steel, s * (p.w / 2 + 0.002), deck * 0.6, -p.l / 2 + 0.03, g);
   return g;
+}
+
+let _wrinkle;
+function wrinkle() {
+  // the '69's crinkle-coat paint
+  if (_wrinkle) return _wrinkle;
+  const n = 256;
+  const c = document.createElement("canvas");
+  c.width = c.height = n;
+  const x = c.getContext("2d");
+  const img = x.createImageData(n, n);
+  for (let i = 0; i < n * n; i++) {
+    const u = i % n;
+    const v = (i / n) | 0;
+    const h = 128 + 60 * Math.sin(u * 0.9 + Math.sin(v * 0.31) * 3) * Math.sin(v * 0.7 + Math.sin(u * 0.23) * 3) + (Math.random() - 0.5) * 40;
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = h;
+    img.data[i * 4 + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  _wrinkle = new THREE.CanvasTexture(c);
+  _wrinkle.wrapS = _wrinkle.wrapT = THREE.RepeatWrapping;
+  _wrinkle.repeat.set(3, 5);
+  return _wrinkle;
 }
 
 // ---------------------------------------------------------------------------

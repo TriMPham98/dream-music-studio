@@ -7,7 +7,6 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { buildRoom, buildDecor, ROOM } from "./room.js";
 import { buildCollection } from "./guitars.js";
 import { buildAmp, buildPedalboard, buildWallHanger, buildGuitarStand, buildStool, buildPianoBench, buildCable } from "./gear.js";
-import { labelTexture } from "./textures.js";
 import { CATEGORIES, GEAR, GEAR_BY_ID } from "./gear-data.js";
 
 import { PianoController } from "./steinway/piano.js";
@@ -83,8 +82,7 @@ function register(id, root, focus, pickRoot = root) {
   items.set(id, { root, focus });
 }
 
-const fenderLogo = labelTexture([{ text: "Fender", y: 0.55, font: "italic bold 150px 'Brush Script MT', 'Snell Roundhand', cursive" }], { w: 512, h: 160, bg: null, fg: "#111" });
-const guitars = buildCollection({ fender: fenderLogo });
+const guitars = buildCollection();
 
 const WALL_Z = -ROOM.d / 2 + 0.05;
 const HANGER_Y = 2.08;
@@ -645,5 +643,5 @@ loadPiano()
   });
 
 if (import.meta.env.DEV) {
-  Object.assign(window, { __scene: scene, __camera: camera, __controls: controls, __select: select, __flyTo: flyTo, THREE });
+  Object.assign(window, { __scene: scene, __camera: camera, __controls: controls, __renderer: renderer, __select: select, __flyTo: flyTo, THREE });
 }
