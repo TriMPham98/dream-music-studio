@@ -191,7 +191,7 @@ export function buildRoom() {
     const s = new THREE.SpotLight(0xffd2a0, 28, 6, 0.55, 0.7, 1.5);
     s.position.set(x, h - 0.15, -d / 2 + 1.5);
     s.target.position.set(x, 1.3, -d / 2);
-    s.castShadow = x === -0.6;
+    s.castShadow = x < 0; // both lights over the guitar wall cast shadows
     if (s.castShadow) {
       s.shadow.mapSize.set(2048, 2048);
       s.shadow.bias = -0.0003;
