@@ -13,7 +13,7 @@ export const GEAR = [
   { id: "steinway", cat: "keys", name: "Steinway Grand Piano", detail: "Modelled in Blender (steinway-blender). Click the keys or press Play to use your computer keyboard. Click the lid to open or close it." },
 
   { id: "helloKittyStrat", cat: "electric", name: "Hello Kitty Stratocaster", detail: "Pink Strat with a single angled pickup and a red bow." },
-  { id: "telecaster", cat: "electric", name: "Fender American Deluxe Telecaster", detail: "Red Cherry Burst." },
+  { id: "telecaster", cat: "electric", name: "Fender American Deluxe Telecaster", detail: "Cherry Sunburst over ash, with a maple neck and fretboard." },
   { id: "es355", cat: "electric", name: "Epiphone ES-355", detail: "Red semi-hollow with gold hardware, block inlays and a Varitone." },
   { id: "prs277", cat: "electric", name: "PRS 277 Baritone", detail: "27.7-inch scale baritone." },
   { id: "stratKnockoff", cat: "electric", name: "Strat knockoff", detail: "Three single coils, the classic way." },
