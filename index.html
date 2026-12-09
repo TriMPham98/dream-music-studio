@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tri's Dream Music Studio</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎸</text></svg>" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+
+    <header class="brand">
+      <h1>Dream Studio</h1>
+      <p>Tri's gear, all in one room</p>
+    </header>
+
+    <button id="toggle-list" class="chip list-toggle" aria-label="Show gear list">Gear</button>
+    <nav id="sidebar" class="panel sidebar" aria-label="Gear">
+      <div id="gear-list"></div>
+      <button id="overview" class="chip wide">Room overview</button>
+    </nav>
+
+    <aside id="card" class="panel card" hidden>
+      <button id="card-close" class="close" aria-label="Close">×</button>
+      <div id="card-cat" class="eyebrow"></div>
+      <h2 id="card-name"></h2>
+      <p id="card-detail"></p>
+      <div id="card-actions" class="actions"></div>
+    </aside>
+
+    <div id="playbar" class="panel playbar" hidden>
+      <span><kbd>Z</kbd>–<kbd>/</kbd> from <b id="octave">C3</b> &middot; <kbd>Q</kbd>–<kbd>]</kbd> an octave up</span>
+      <span><kbd>←</kbd><kbd>→</kbd> octave</span>
+      <span><kbd>Space</kbd> <b id="sustain" class="pedal">sustain</b></span>
+      <span><kbd>Shift</kbd> louder</span>
+      <button id="exit-play" class="chip">Done</button>
+    </div>
+
+    <div id="hint" class="hint">Drag to look around · scroll to zoom · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to walk · click anything</div>
+    <div id="tooltip" class="tooltip" hidden></div>
+
+    <div id="loader" class="loader">
+      <div class="loader-inner">
+        <div class="loader-title">Dream Studio</div>
+        <div class="loader-track"><div id="loader-bar" class="loader-bar"></div></div>
+        <div id="loader-text" class="loader-text">Rolling in the Steinway…</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
