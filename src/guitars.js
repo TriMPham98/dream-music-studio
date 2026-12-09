@@ -64,9 +64,35 @@ function outlineCurve({ treble, bass }) {
   return new THREE.CatmullRomCurve3(pts, true, "centripetal");
 }
 
-/** Evenly spaced, counter-clockwise outline points. */
-function sampleOutline(outline, n = 320) {
-  const pts = outlineCurve(outline).getSpacedPoints(n).slice(0, n).map((p) => new THREE.Vector2(p.x, p.y));
+/**
+ * Evenly spaced, counter-clockwise outline points. `smooth` (metres) runs a
+ * Gaussian along the loop first, to iron out the pixel steps of a photo trace.
+ */
+function sampleOutline(outline, n = 320, smooth = 0) {
+  const curve = outlineCurve(outline);
+  let pts;
+  if (smooth > 0) {
+    const m = n * 4;
+    const raw = curve.getSpacedPoints(m).slice(0, m);
+    const step = curve.getLength() / m;
+    const sig = smooth / step;
+    const r = Math.ceil(sig * 3);
+    const wts = Array.from({ length: 2 * r + 1 }, (_, j) => Math.exp(-((j - r) ** 2) / (2 * sig * sig)));
+    const tot = wts.reduce((a, b) => a + b, 0);
+    const sm = raw.map((_, i) => {
+      let x = 0;
+      let y = 0;
+      for (let j = -r; j <= r; j++) {
+        const q = raw[(i + j + m) % m];
+        x += q.x * wts[j + r];
+        y += q.y * wts[j + r];
+      }
+      return new THREE.Vector3(x / tot, y / tot, 0);
+    });
+    pts = new THREE.CatmullRomCurve3(sm, true, "centripetal").getSpacedPoints(n).slice(0, n).map((p) => new THREE.Vector2(p.x, p.y));
+  } else {
+    pts = curve.getSpacedPoints(n).slice(0, n).map((p) => new THREE.Vector2(p.x, p.y));
+  }
   let area = 0;
   for (let i = 0; i < n; i++) {
     const a = pts[i];
@@ -119,9 +145,9 @@ function distToLoop(pts, x, y) {
 /**
  * Solid body as one smooth sheet: (carved) top, rounded-over edges, straight
  * sides and a flat back, with material groups
- * 0 top · 1 top roundover · 2 side · 3 back roundover · 4 back.
+ * 0 top · 1 top roundover (and binding) · 2 side · 3 back roundover (and binding) · 4 back.
  */
-function bodyGeometry(pts, { thickness, rTop, rBot, carve = 0, carveStyle = "dome", center }) {
+function bodyGeometry(pts, { thickness, rTop, rBot, carve = 0, carveStyle = "dome", center, bindW = 0, bindH = 0 }) {
   const N = pts.length;
   const nrm = outwardNormals(pts);
   const zEdge = thickness / 2;
@@ -129,35 +155,52 @@ function bodyGeometry(pts, { thickness, rTop, rBot, carve = 0, carveStyle = "dom
   const profile = CARVES[carveStyle];
   const K = 22;
   const A = 8;
+  // each row carries the material band of the strip from it to the next row,
+  // and whether it lies on the flat top or back (for exact cap normals)
   const rows = [];
+  const bands = [];
+  const caps = [];
+  const push = (row, band, cap = 0) => {
+    rows.push(row);
+    bands.push(band);
+    caps.push(cap);
+  };
+  const ring = (d, z) => pts.map((p, i) => [p.x - nrm[i].x * d, p.y - nrm[i].y * d, z]);
   const insetT = pts.map((p, i) => p.clone().addScaledVector(nrm[i], -rTop));
   const insetB = pts.map((p, i) => p.clone().addScaledVector(nrm[i], -rBot));
+  const innerT = pts.map((p, i) => p.clone().addScaledVector(nrm[i], -rTop - bindW));
+  const innerB = pts.map((p, i) => p.clone().addScaledVector(nrm[i], -rBot - bindW));
   // carved height follows the distance in from the rim, so it is the same
   // surface wherever the radial rings happen to land
   const topAt = (x, y) => (carve ? zEdge + carve * profile(distToLoop(insetT, x, y)) : zEdge);
   for (let k = 0; k <= K; k++) {
     const s = k / K;
-    rows.push(insetT.map((q) => {
+    push(innerT.map((q) => {
       const x = center.x + s * (q.x - center.x);
       const y = center.y + s * (q.y - center.y);
-      return [x, y, k === K ? zEdge : topAt(x, y)];
-    }));
+      return [x, y, k === K && !bindW ? zEdge : topAt(x, y)];
+    }), k === K ? 1 : 0, k < K || bindW ? 1 : 0);
   }
+  if (bindW) push(ring(rTop, zEdge), 1);
   for (let j = 1; j <= A; j++) {
     const a = (j / A) * (Math.PI / 2);
     const o = -rTop + rTop * Math.sin(a);
     const z = zEdge - rTop + rTop * Math.cos(a);
-    rows.push(pts.map((p, i) => [p.x + nrm[i].x * o, p.y + nrm[i].y * o, z]));
+    push(pts.map((p, i) => [p.x + nrm[i].x * o, p.y + nrm[i].y * o, z]), j === A && !bindW ? 2 : 1);
+  }
+  if (bindH) {
+    push(ring(0, zEdge - rTop - bindH), 2);
+    push(ring(0, zBot + rBot + bindH), 3);
   }
   for (let j = 0; j <= A; j++) {
     const b = (j / A) * (Math.PI / 2);
     const o = -rBot + rBot * Math.cos(b);
     const z = zBot + rBot - rBot * Math.sin(b);
-    rows.push(pts.map((p, i) => [p.x + nrm[i].x * o, p.y + nrm[i].y * o, z]));
+    push(pts.map((p, i) => [p.x + nrm[i].x * o, p.y + nrm[i].y * o, z]), j === A && !bindW ? 4 : 3, j === A ? -1 : 0);
   }
-  for (let k = K - 1; k >= 0; k--) {
+  for (let k = bindW ? K : K - 1; k >= 0; k--) {
     const s = k / K;
-    rows.push(insetB.map((q) => [center.x + s * (q.x - center.x), center.y + s * (q.y - center.y), zBot]));
+    push(innerB.map((q) => [center.x + s * (q.x - center.x), center.y + s * (q.y - center.y), zBot]), 4, -1);
   }
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -177,11 +220,10 @@ function bodyGeometry(pts, { thickness, rTop, rBot, carve = 0, carveStyle = "dom
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   const index = [];
-  const band = (r) => (r < K ? 0 : r < K + A ? 1 : r === K + A ? 2 : r <= K + 2 * A ? 3 : 4);
   let start = 0;
   let cur = 0;
   for (let r = 0; r < R - 1; r++) {
-    const b = band(r);
+    const b = bands[r];
     if (b !== cur) {
       geo.addGroup(start, index.length - start, cur);
       start = index.length;
@@ -203,8 +245,8 @@ function bodyGeometry(pts, { thickness, rTop, rBot, carve = 0, carveStyle = "dom
   const nAttr = geo.attributes.normal;
   const e = 0.0015;
   for (let r = 0; r < R; r++) {
-    const top = r < K;
-    const bottom = r > K + 2 * A;
+    const top = caps[r] === 1;
+    const bottom = caps[r] === -1;
     if (!top && !bottom) continue;
     for (let i = 0; i < N; i++) {
       const k = r * N + i;
@@ -547,7 +589,29 @@ function screw(group, mat, x, y, z, r = 0.0021, angle = 0) {
 const TH = TRACED.heads;
 const traced = (k, more) => ({ outline: inset(TH[k].outline, 0.0013), posts: () => TH[k].posts, decal: TH[k].decal, ...more });
 const TA = TRACED.acoustic;
-const acHead = (k, more) => ({ outline: inset(mirrorHalf(TA[k].head.half), 0.0013), posts: () => TA[k].head.posts, decal: TA[k].head.decal, ...more });
+/** Half-width of a traced head half at height y (first crossing from the nut up). */
+function halfWidthAt(half, y) {
+  for (let i = 1; i < half.length; i++) {
+    const [x0, y0] = half[i - 1];
+    const [x1, y1] = half[i];
+    if ((y - y0) * (y - y1) <= 0 && y1 !== y0) return x0 + ((x1 - x0) * (y - y0)) / (y1 - y0);
+  }
+  return half[half.length - 1][0];
+}
+/**
+ * Tuner posts squared up to the head: every post sits the same distance in
+ * from the edge, mirrored exactly across the centre line, so the rows follow
+ * the headstock's taper instead of the jitter of hand-placed photo points.
+ */
+function evenPosts(half, posts) {
+  const gap = posts.reduce((a, [x, y]) => a + halfWidthAt(half, y) - Math.abs(x), 0) / posts.length;
+  return posts.map(([x, y]) => [Math.sign(x) * (halfWidthAt(half, y) - gap), y]);
+}
+const acHead = (k, more) => {
+  const { half, posts, decal } = TA[k].head;
+  const even = evenPosts(half, posts);
+  return { outline: inset(mirrorHalf(half), 0.0013), posts: () => even, decal, ...more };
+};
 
 const HEADSTOCKS = {
   hk: traced("hk", { buttons: "bass", tuner: "kluson", trees: [[4, 5, 0.0062, 0.066]], fenderTruss: true }),
@@ -570,25 +634,51 @@ const HEAD_T = 0.0145; // headstock thickness
 function addTuner(hs, x, y, side, style, hw, buttonMat, edgeX = null) {
   const back = -HEAD_T - 0.0012;
   const big = style === "bass";
-  const postR = big ? 0.0042 : style === "uke" ? 0.0028 : 0.003;
-  const postH = big ? 0.016 : 0.0125;
-  // bushing / hex nut, post and slot
-  const bush = style === "kluson" || style === "prs" ? new THREE.CylinderGeometry(0.0038, 0.0042, 0.0014, 20) : new THREE.CylinderGeometry(0.0055, 0.0055, 0.0022, 6);
-  add(hs, bush.rotateX(Math.PI / 2), hw, x, y, 0.0008);
+  const uke = style === "uke";
+  const dieCast = style === "rotomatic" || uke;
+  const postR = big ? 0.0042 : uke ? 0.0026 : 0.003;
+  const postH = big ? 0.016 : uke ? 0.011 : 0.0125;
+  // bushing / hex nut (over a washer on sealed tuners), post and slot
+  if (dieCast) {
+    add(hs, new THREE.CylinderGeometry(uke ? 0.0054 : 0.0064, uke ? 0.0054 : 0.0064, 0.0005, 28).rotateX(Math.PI / 2), hw, x, y, 0.00025);
+    add(hs, new THREE.CylinderGeometry(uke ? 0.0044 : 0.0052, uke ? 0.0044 : 0.0052, 0.0022, 6).rotateX(Math.PI / 2).rotateZ(Math.PI / 6), hw, x, y, 0.0016);
+  } else {
+    const bush = style === "kluson" || style === "prs" ? new THREE.CylinderGeometry(0.0038, 0.0042, 0.0014, 20) : new THREE.CylinderGeometry(0.0055, 0.0055, 0.0022, 6);
+    add(hs, bush.rotateX(Math.PI / 2), hw, x, y, 0.0008);
+  }
   add(hs, new THREE.CylinderGeometry(postR, postR, postH, 18).rotateX(Math.PI / 2), hw, x, y, postH / 2);
   add(hs, new THREE.SphereGeometry(postR, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2).scale(1, 1, 0.35), hw, x, y, postH);
   const slot = add(hs, new THREE.BoxGeometry(postR * 2.05, 0.0007, 0.0024), M.hole, x, y, postH - 0.0008);
   slot.rotation.z = 0.4;
   // gear housing on the back, shaft, button
-  const hw2 = big ? 0.019 : style === "kluson" ? 0.0125 : 0.0155;
-  const housing = new RoundedBoxGeometry(hw2, hw2 * 1.05, big ? 0.012 : 0.009, 2, 0.0016);
-  add(hs, housing, hw, x + side * 0.002, y, back - 0.0045);
-  const reach = big ? 0.04 : style === "kluson" ? 0.024 : 0.025;
-  // inline heads: every button clears the headstock edge
-  const bx = edgeX == null ? x + side * reach : Math.min(x + side * reach, edgeX + side * 0.0085);
+  const hw2 = big ? 0.019 : style === "kluson" ? 0.0125 : uke ? 0.0115 : 0.0155;
+  if (dieCast) {
+    // sealed die-cast case: a pillowy block with a round gear cover on its back
+    // and one small mounting screw on the inboard side
+    const hd = uke ? 0.0075 : 0.009;
+    add(hs, new RoundedBoxGeometry(hw2 * 1.12, hw2, hd, 4, uke ? 0.0028 : 0.0034), hw, x + side * 0.0025, y, back - hd / 2 + 0.0012);
+    add(hs, new THREE.CylinderGeometry(hw2 * 0.36, hw2 * 0.4, 0.0012, 32).rotateX(Math.PI / 2), hw, x, y, back - hd + 0.0006);
+    const sx = x - side * (hw2 * 0.56 + 0.0028);
+    const sc = new THREE.SphereGeometry(0.0013, 12, 5, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(-Math.PI / 2).scale(1, 1, 0.5);
+    add(hs, sc, hw, sx, y - hw2 * 0.3, -HEAD_T);
+  } else {
+    const housing = new RoundedBoxGeometry(hw2, hw2 * 1.05, big ? 0.012 : 0.009, 2, 0.0016);
+    add(hs, housing, hw, x + side * 0.002, y, back - 0.0045);
+  }
+  const reach = big ? 0.04 : style === "kluson" ? 0.024 : uke ? 0.019 : 0.025;
+  // every button clears the headstock edge (outline plus its 1.5 mm bevel);
+  // sealed acoustic tuners leave a finger's gap, vintage ones sit tight
+  const btnHalf = style === "kluson" ? 0.0068 : style === "rotomatic" ? 0.0078 : uke ? 0.0062 : 0.0085;
+  const gap = dieCast ? 0.0038 : 0.0017;
+  const bx = edgeX == null || big ? x + side * reach : side * Math.max(side * x + reach, side * edgeX + btnHalf + gap);
   const shaftStart = new THREE.Vector3(x + side * (hw2 / 2), y, back - 0.0045);
   const shaftEnd = new THREE.Vector3(bx - side * 0.004, y, back - 0.0045);
   hs.add(cylinderBetween(shaftStart, shaftEnd, big ? 0.0022 : 0.0014, hw, { segments: 10 }));
+  if (dieCast) {
+    // ferrule where the shaft meets the button, and the button screw
+    const fr = uke ? 0.0022 : 0.0026;
+    hs.add(cylinderBetween(new THREE.Vector3(bx - side * (btnHalf + 0.0028), y, back - 0.0045), new THREE.Vector3(bx - side * (btnHalf - 0.0006), y, back - 0.0045), fr, hw, { segments: 16 }));
+  }
   // buttons, sized from the product photos
   if (big) {
     // Ibanez wing key: a narrow stem flaring to a broad, dished paddle
@@ -611,6 +701,7 @@ function addTuner(hs, x, y, side, style, hw, buttonMat, edgeX = null) {
     const btn = new THREE.SphereGeometry(1, 28, 16);
     if (style === "kluson") btn.scale(0.0068, 0.0058, 0.0028);
     else if (style === "rotomatic") btn.scale(0.0078, 0.0084, 0.0032);
+    else if (uke) btn.scale(0.0062, 0.0068, 0.0027);
     else btn.scale(0.0085, 0.0088, 0.003);
     add(hs, btn, buttonMat ?? hw, bx, y, back - 0.0045);
   }
@@ -980,8 +1071,11 @@ export function buildGuitar(spec) {
   let outline = T ? { treble: T.treble, bass: T.bass } : B.outline;
   if (spec.bodyScale) outline = { treble: scaled(outline.treble, spec.bodyScale), bass: scaled(outline.bass, spec.bodyScale) };
   const bodyTop = outline.bass[outline.bass.length - 1][1];
-  const pts = sampleOutline(outline);
-  const body = bodyGeometry(pts, { ...B, center: new THREE.Vector2(0, bodyTop * 0.46) });
+  const pts = sampleOutline(outline, 320, T ? 0.0045 : 0);
+  // binding: a strip wrapping the top edge (and the back edge), showing a ledge
+  // on the top and a band down the side, like the real plastic or wood strip
+  const bound = spec.binding ? { bindW: spec.bindingWidth ?? (acoustic ? 0.0022 : 0.0016), bindH: spec.bindingHeight ?? (acoustic ? 0.0055 : 0.004) } : {};
+  const body = bodyGeometry(pts, { ...B, ...bound, center: new THREE.Vector2(0, bodyTop * 0.46) });
   const topAt = body.topAt;
   const zTop = B.thickness / 2;
   const topMat = spec.topMaterial ?? finishMaterial(spec.finish, pts, body.bbox, seed);
@@ -1121,8 +1215,8 @@ export function buildGuitar(spec) {
   const hsPts = hsShape.getPoints(160);
   const postTops = posts.map(([x, y]) => {
     const side = hs.buttons === "bass" ? -1 : Math.sign(x) || -1;
-    let edgeX = null;
-    if (hs.buttons === "bass") edgeX = Math.min(...hsPts.filter((p) => Math.abs(p.y - y) < 0.006).map((p) => p.x));
+    const near = hsPts.filter((p) => Math.abs(p.y - y) < 0.006).map((p) => p.x);
+    const edgeX = near.length ? (side < 0 ? Math.min(...near) : Math.max(...near)) : null;
     return addTuner(hsGroup, x, y, side, hs.tuner, hwMat, spec.buttonMaterial, edgeX);
   });
   if (hs.truss) {
@@ -1133,10 +1227,22 @@ export function buildGuitar(spec) {
   if (hs.slots) {
     // nylon rollers across both slots, gold side plates, pearl buttons
     const sl = hs.slots;
+    // one engraved plate per side carries all three gears, screwed to the cheek
+    const y0 = sl.rollers[0] - 0.016;
+    const y1 = sl.rollers[sl.rollers.length - 1] + 0.016;
+    for (const s of [-1, 1]) {
+      add(hsGroup, new RoundedBoxGeometry(0.0016, y1 - y0, 0.0105, 2, 0.0006), M.gold, s * (sl.edge + 0.0008), (y0 + y1) / 2, -0.0072);
+      for (let i = 0; i <= sl.rollers.length; i++) {
+        const sy = i === 0 ? y0 + 0.0045 : i === sl.rollers.length ? y1 - 0.0045 : (sl.rollers[i - 1] + sl.rollers[i]) / 2;
+        const sc = new THREE.SphereGeometry(0.0011, 12, 5, 0, Math.PI * 2, 0, Math.PI / 2).rotateZ(-s * Math.PI / 2).scale(0.5, 1, 1);
+        add(hsGroup, sc, M.gold, s * (sl.edge + 0.0016), sy, -0.0072);
+      }
+    }
     for (const y of sl.rollers) {
       add(hsGroup, new THREE.CylinderGeometry(0.0045, 0.0045, sl.edge * 2 - 0.004, 16).rotateZ(Math.PI / 2), M.cream, 0, y, -0.0072);
       for (const s of [-1, 1]) {
-        add(hsGroup, new RoundedBoxGeometry(0.003, 0.03, 0.009, 2, 0.001), M.gold, s * (sl.edge + 0.0015), y, -0.0072);
+        // worm-gear housing on the plate's outer face
+        add(hsGroup, new RoundedBoxGeometry(0.0045, 0.012, 0.0085, 2, 0.0012), M.gold, s * (sl.edge + 0.0038), y, -0.0072);
         add(hsGroup, new THREE.CylinderGeometry(0.0014, 0.0014, 0.008, 8).rotateZ(Math.PI / 2), M.gold, s * (sl.edge + 0.006), y, -0.0072);
         add(hsGroup, lathe([[0, 0], [0.0062, 0], [0.0068, 0.004], [0.0062, 0.012], [0, 0.0125]], { segments: 24 }).rotateZ(-s * Math.PI / 2), M.pearl, s * (sl.edge + 0.0095), y, -0.0072);
       }
@@ -1450,7 +1556,7 @@ export function buildCollection() {
     body: "tele",
     seed: 21,
     // cherry sunburst: amber centre through cherry red to a near-black edge
-    finish: { type: "stain", wood: "ash", colors: ["#eaa83c", "#de8a26", "#c2261c", "#6e0a0d", "#1c0203"], burstWidth: 0.13, burstPower: 1.1, grain: 0.5 },
+    finish: { type: "stain", wood: "ash", colors: ["#c27a22", "#b85418", "#9c1416", "#52060a", "#140102"], burstWidth: 0.17, burstPower: 0.85, grain: 0.5 },
     sideMaterial: paint(0x2a0405),
     scale: 0.648,
     bridgeY: 0.148,
